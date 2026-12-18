@@ -28,8 +28,8 @@ import asyncpg  # type: ignore[import-untyped]
 
 from ogx_api import (
     OpenAIMessageParam,
+    OpenAIResponseInput,
     OpenAIResponseObject,
-    OpenAIResponseObjectWithInput,
 )
 
 # OGX tenant_id regex (mirrors ogx.core.datatypes._TENANT_ID_RE). Used only to
@@ -63,20 +63,26 @@ _POSTGRES_MAX_IDENTIFIER_LEN = 63
 _INTERNAL_RESPONSE_FIELDS = ("input", "messages", "input_storage_mode")
 
 
-class _StoredResponseBlob(OpenAIResponseObjectWithInput):
+class _StoredResponseBlob(OpenAIResponseObject):
     """Local mirror of OGX's internal ``_OpenAIResponseObjectWithInputAndMessages``.
 
     Defined here rather than imported from ``ogx.providers.utils.responses`` so
-    this module stays free of OGX-core imports. It extends the public
-    ``OpenAIResponseObjectWithInput`` with the two fields OGX injects into the
-    stored ``response_object`` blob: ``messages`` (hidden chat-completion
-    messages) and ``input_storage_mode``. Both are optional for backward
-    compatibility with responses stored before those features existed.
+    this module stays free of OGX-core imports. Upstream removed the public
+    ``OpenAIResponseObjectWithInput`` export (it became the internal
+    ``_OpenAIResponseObjectWithInputAndMessages`` in
+    ``ogx.providers.utils.responses.responses_store``), so this mirrors it here:
+    the public ``OpenAIResponseObject`` extended with the three fields OGX
+    injects into the stored ``response_object`` blob: ``input`` (the input items
+    that led to the response), ``messages`` (hidden chat-completion messages),
+    and ``input_storage_mode``. ``messages`` and ``input_storage_mode`` are
+    optional for backward compatibility with responses stored before those
+    features existed.
 
     Parsing a stored blob through this model is the dry-run validation gate: a
     blob that fails to parse is surfaced as a transform error.
     """
 
+    input: Sequence[OpenAIResponseInput]
     messages: list[OpenAIMessageParam] | None = None
     input_storage_mode: str | None = None
 

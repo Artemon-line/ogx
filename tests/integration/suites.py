@@ -54,23 +54,14 @@ class Setup(BaseModel):
 SETUP_DEFINITIONS: dict[str, Setup] = {
     "ollama": Setup(
         name="ollama",
-        description="Local Ollama provider with text models",
+        description="Local Ollama provider with text and vision models",
         env={
             "OLLAMA_URL": "http://0.0.0.0:11434/v1",
         },
         defaults={
             "text_model": "ollama/qwen3.5:0.8b",
-            "embedding_model": "ollama/nomic-embed-text:v1.5",
-        },
-    ),
-    "ollama-vision": Setup(
-        name="ollama",
-        description="Local Ollama provider with a vision model",
-        env={
-            "OLLAMA_URL": "http://0.0.0.0:11434/v1",
-        },
-        defaults={
-            "vision_model": "ollama/qwen3-vl:2b",
+            # Qwen3.5 is natively vision-language; the text model serves both
+            "vision_model": "ollama/qwen3.5:0.8b",
             "embedding_model": "ollama/nomic-embed-text:v1.5",
         },
     ),
@@ -98,7 +89,7 @@ SETUP_DEFINITIONS: dict[str, Setup] = {
             "VLLM_URL": "http://localhost:8000/v1",
         },
         defaults={
-            "text_model": "vllm/Qwen/Qwen3-0.6B",
+            "text_model": "vllm/Qwen/Qwen3.5-0.8B",
             "embedding_model": "sentence-transformers/nomic-ai/nomic-embed-text-v1.5",
         },
     ),
@@ -128,7 +119,7 @@ SETUP_DEFINITIONS: dict[str, Setup] = {
             "SGLANG_URL": "http://localhost:30000/v1",
         },
         defaults={
-            "text_model": "sglang/Qwen/Qwen3-0.6B",
+            "text_model": "sglang/Qwen/Qwen3.5-0.8B",
             "embedding_model": "sentence-transformers/nomic-ai/nomic-embed-text-v1.5",
         },
     ),
@@ -144,17 +135,6 @@ SETUP_DEFINITIONS: dict[str, Setup] = {
         },
         defaults={
             "judge_model": "sglang/togethercomputer/Tev1-0.8B-experimental",
-        },
-    ),
-    "ollama-reasoning": Setup(
-        name="ollama",
-        description="Local Ollama provider with a reasoning-capable model (deepseek-r1)",
-        env={
-            "OLLAMA_URL": "http://0.0.0.0:11434/v1",
-        },
-        defaults={
-            "text_model": "ollama/deepseek-r1:1.5b",
-            "embedding_model": "ollama/nomic-embed-text:v1.5",
         },
     ),
     "ollama-systemone": Setup(
@@ -188,8 +168,10 @@ SETUP_DEFINITIONS: dict[str, Setup] = {
         name="gpt",
         description="OpenAI GPT models for high-quality responses, tool calling, and reasoning effort tests",
         defaults={
-            "text_model": "openai/gpt-5-nano",
-            "vision_model": "openai/gpt-5-nano",
+            # gpt-5-nano was retired from the live model list; gpt-5.4-nano is
+            # the current nano-tier model.
+            "text_model": "openai/gpt-5.4-nano",
+            "vision_model": "openai/gpt-5.4-nano",
             "embedding_model": "openai/text-embedding-3-small",
             "embedding_dimension": 1536,
             "rerank_model": "sentence-transformers/Qwen/Qwen3-Reranker-0.6B",
@@ -248,7 +230,7 @@ SETUP_DEFINITIONS: dict[str, Setup] = {
             "TGI_URL": "http://localhost:8080",
         },
         defaults={
-            "text_model": "tgi/Qwen/Qwen3-0.6B",
+            "text_model": "tgi/Qwen/Qwen3.5-0.8B",
         },
     ),
     "together": Setup(
@@ -307,7 +289,7 @@ SETUP_DEFINITIONS: dict[str, Setup] = {
             "DEEPSEEK_ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic",
         },
         defaults={
-            "text_model": "deepseek/deepseek-chat",
+            "text_model": "deepseek/deepseek-flash",
         },
     ),
     "llama-api": Setup(
@@ -340,8 +322,9 @@ SETUP_DEFINITIONS: dict[str, Setup] = {
             "for a text model and an embedding model behind the llama-cpp-server provider. "
             "scripts/integration-tests.sh starts the backend on the setup's port when this "
             "setup is selected. Every chat completion replies with the fixed 'sentinel' "
-            "default, which tests assert on to prove a round-trip; keep it in sync with "
-            "scripts/mock_backend.py."
+            "default, which tests assert on to prove a round-trip; when the request carries "
+            "system messages, their content is echoed after the sentinel so tests can "
+            "assert on what OGX sent to the model; keep in sync with scripts/mock_backend.py."
         ),
         env={
             "LLAMA_CPP_SERVER_URL": "http://127.0.0.1:8090/v1",
@@ -367,7 +350,7 @@ SETUP_DEFINITIONS: dict[str, Setup] = {
         defaults={
             # Model IDs are the router's INI section names; the provider strips the
             # "llama-cpp-server/" prefix and sends the section name as the model.
-            "text_model": "llama-cpp-server/qwen3-0.6b",
+            "text_model": "llama-cpp-server/qwen3.5-0.8b",
             "embedding_model": "llama-cpp-server/nomic-embed-text-v1.5",
             "embedding_dimension": 768,
             "rerank_model": "llama-cpp-server/bge-reranker-v2-m3",
@@ -534,6 +517,8 @@ base_roots = [
         "test_cases",
         "recordings",
         "responses",
+        "prompts",
+        "file_search",
         "messages",
         "interactions",
         "connect_cli",
@@ -549,8 +534,8 @@ SUITE_DEFINITIONS: dict[str, Suite] = {
     ),
     # Full inference directory against a single self-hosted text backend (vllm, sglang,
     # llama-cpp-server, or ollama via default_setup). These CI servers serve a text,
-    # embedding, and (for llama-cpp-server) rerank model, but no vision model, so
-    # vision tests skip.
+    # embedding, and (for llama-cpp-server) rerank model; vision tests run when the
+    # setup declares a vision model (ollama does) and skip otherwise.
     "inference": Suite(
         name="inference",
         roots=["tests/integration/inference"],
@@ -576,6 +561,29 @@ SUITE_DEFINITIONS: dict[str, Suite] = {
         roots=["tests/integration/responses"],
         default_setup="gpt",
     ),
+    # Prompt template expansion against the mock echo backend: the mock setup's
+    # backend echoes the system message it receives, so the tests assert on the
+    # wire-level expansion deterministically (sentinel plus expanded template in
+    # the reply, no unexpanded markers). The ci_matrix entry runs this suite
+    # live (inference_mode), so no recordings are ever needed.
+    "prompts": Suite(
+        name="prompts",
+        roots=["tests/integration/prompts"],
+        default_setup="mock",
+    ),
+    # File search mechanics suite. The retrieval mechanics live in the ogx
+    # server (embedding, vector-store search, chunk assembly, feeding the
+    # results back), so the mock backend drives the tool loop deterministically
+    # and the tests assert on the wire: a completed file_search_call item with
+    # store-sourced results, and the sentinel plus the echoed retrieval in the
+    # reply. The ci_matrix entry runs this suite live (inference_mode), so no
+    # recordings are ever needed; the real-model file search coverage stays in
+    # the responses suite.
+    "file_search": Suite(
+        name="file_search",
+        roots=["tests/integration/file_search"],
+        default_setup="mock",
+    ),
     # Web search backend suite. Each web-search-* setup targets one search backend
     # via the ci-tests web-search.yaml config (see the setups above); the default
     # placeholder setup runs keyless against the placeholder backend, so the suite
@@ -584,11 +592,6 @@ SUITE_DEFINITIONS: dict[str, Suite] = {
         name="web_search",
         roots=["tests/integration/web_search"],
         default_setup="web-search-placeholder",
-    ),
-    "vision": Suite(
-        name="vision",
-        roots=["tests/integration/inference/test_vision_inference.py"],
-        default_setup="ollama-vision",
     ),
     # Reasoning tests self-skip when the model or provider lacks the relevant
     # capability (reasoning content, reasoning_effort, reasoning summaries), so

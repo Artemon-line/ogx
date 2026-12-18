@@ -84,6 +84,7 @@ class ChatCompletionResult:
     logprobs: list[OpenAITokenLogProb] | None = None
     service_tier: str | None = None  # The actual service tier used (may differ from input)
     reasoning_content: str | None = None
+    reasoning_item_id: str | None = None  # Set when a reasoning item was added during streaming
 
     @property
     def content_text(self) -> str:
@@ -143,7 +144,7 @@ class ToolContext(BaseModel):
                     if previous_tool.allowed_tools == tool.allowed_tools:
                         matched[tool.server_label] = tool
                     else:
-                        tools_to_process.append(tool)  # type: ignore[arg-type]
+                        tools_to_process.append(tool)
                 else:
                     tools_to_process.append(tool)  # type: ignore[arg-type]
             # tools that are not the same or were not previously defined need to be processed:
