@@ -9,6 +9,7 @@ import mimetypes
 import re
 import uuid
 from collections.abc import AsyncIterator, Sequence
+from typing import Literal
 
 from ogx.log import get_logger
 from ogx.providers.inline.responses.builtin.responses.types import AssistantMessageWithReasoning
@@ -16,8 +17,9 @@ from ogx.providers.utils.files.response import response_body_bytes
 from ogx_api import (
     Files,
     Inference,
-    InvalidParameterError,
     OpenAIAssistantMessageParam,
+    OpenAIChatCompletion,
+    OpenAIChatCompletionChunk,
     OpenAIChatCompletionContentPartImageParam,
     OpenAIChatCompletionContentPartParam,
     OpenAIChatCompletionContentPartTextParam,
@@ -58,6 +60,8 @@ from ogx_api import (
     OpenAIResponseOutputMessageWebSearchToolCall,
     OpenAIResponseReasoning,
     OpenAIResponseText,
+    OpenAIResponseTextFormatJSONObject,
+    OpenAIResponseTextFormatText,
     OpenAISystemMessageParam,
     OpenAIToolMessageParam,
     OpenAIUserMessageParam,
@@ -463,46 +467,32 @@ async def convert_response_text_to_chat_response_format(
     """
     Convert an OpenAI Response text parameter into an OpenAI Chat Completion response format.
     """
-    if not text.format:
+    text_format = text.format
+    if text_format is None or isinstance(text_format, OpenAIResponseTextFormatText):
         return OpenAIResponseFormatText(type="text")
-    format_type = text.format.get("type")
-    if not format_type:
-        raise InvalidParameterError("text.format.type", format_type, "Required when text.format is set.")
-    if format_type == "text":
-        return OpenAIResponseFormatText(type="text")
-    if format_type == "json_object":
+    if isinstance(text_format, OpenAIResponseTextFormatJSONObject):
         return OpenAIResponseFormatJSONObject()
-    if format_type == "json_schema":
-        schema_name = text.format.get("name")
-        if not schema_name:
-            raise InvalidParameterError(
-                "text.format.name", schema_name, "Required when text.format.type is 'json_schema'."
-            )
-        schema_def = text.format.get("schema")
-        if schema_def is None:
-            raise InvalidParameterError(
-                "text.format.schema", schema_def, "Required when text.format.type is 'json_schema'."
-            )
-        json_schema = OpenAIJSONSchema(name=schema_name, schema_=schema_def)
-        # Only set fields the client explicitly provided; unset fields must
-        # stay out of the provider request (strict omitted = best-effort).
-        if (description := text.format.get("description")) is not None:
-            json_schema.description = description
-        if (strict := text.format.get("strict")) is not None:
-            json_schema.strict = strict
-        return OpenAIResponseFormatJSONSchema(json_schema=json_schema)
-    raise ValueError(f"Unsupported text format: {text.format}")
+    json_schema = OpenAIJSONSchema(name=text_format.name, schema_=text_format.schema_)
+    # Only set fields the client explicitly provided; unset fields must
+    # stay out of the provider request (strict omitted = best-effort).
+    if text_format.description is not None:
+        json_schema.description = text_format.description
+    if text_format.strict is not None:
+        json_schema.strict = text_format.strict
+    return OpenAIResponseFormatJSONSchema(json_schema=json_schema)
 
 
 async def get_message_type_by_role(role: str) -> type[OpenAIMessageParam] | None:
     """Get the appropriate OpenAI message parameter type for a given role."""
-    role_to_type = {
+    # The explicit value type is required: pydantic models use ModelMetaclass, so the
+    # inferred class-object type does not match the declared return type.
+    role_to_type: dict[str, type[OpenAIMessageParam]] = {
         "user": OpenAIUserMessageParam,
         "system": OpenAISystemMessageParam,
         "assistant": OpenAIAssistantMessageParam,
         "developer": OpenAIDeveloperMessageParam,
     }
-    return role_to_type.get(role)  # type: ignore[return-value]  # Pydantic models use ModelMetaclass
+    return role_to_type.get(role)
 
 
 CITATION_MARKER_REGEX = re.compile(
@@ -864,6 +854,68 @@ def build_summary_prompt(reasoning_text: str, summary_mode: str) -> str:
     )
 
 
+# Ladder for the internal reasoning summarizer call, which should not spend a
+# thinking turn on its own summary. Prefer no reasoning; step down through the
+# OpenAI effort enum while the provider rejects the value; end with no
+# reasoning_effort at all, letting the model/provider's own default apply.
+_SUMMARY_REASONING_EFFORT_LADDER: tuple[Literal["none", "minimal", "low"] | None, ...] = (
+    "none",
+    "minimal",
+    "low",
+    None,
+)
+
+
+def _is_reasoning_effort_rejection(exc: Exception) -> bool:
+    """True when the provider rejected the requested reasoning_effort value.
+
+    Matches errors whose message names the parameter, with a 4xx status when
+    one is available (some SDKs surface the validation message without a
+    status, in which case the parameter mention alone is trusted)."""
+    message = str(exc).lower()
+    if "reasoning_effort" not in message:
+        return False
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(exc, "status", None)
+    return status is None or 400 <= int(status) < 500
+
+
+async def _invoke_summary_call(
+    inference_api: Inference,
+    model: str,
+    prompt_text: str,
+) -> OpenAIChatCompletion | AsyncIterator[OpenAIChatCompletionChunk]:
+    """Run the summarizer call, stepping down the reasoning-effort ladder
+    while the provider rejects the requested value."""
+    for effort in _SUMMARY_REASONING_EFFORT_LADDER:
+        summary_params = OpenAIChatCompletionRequestWithExtraBody(
+            model=model,
+            messages=[
+                OpenAISystemMessageParam(
+                    content="You are a helpful assistant that summarizes reasoning traces.",
+                ),
+                OpenAIUserMessageParam(content=prompt_text),
+            ],
+            stream=False,
+            temperature=0.3,
+            reasoning_effort=effort,
+        )
+        try:
+            return await inference_api.openai_chat_completion(summary_params)
+        except Exception as exc:
+            if effort is not None and _is_reasoning_effort_rejection(exc):
+                # Step down silently: a provider without the requested value
+                # is a supported, handled case, not an actionable error.
+                continue
+            logger.exception("Failed to generate reasoning summary")
+            raise
+
+    # Unreachable: the final ladder rung carries no reasoning_effort and raises
+    # on failure instead of retrying.
+    raise RuntimeError("reasoning summary call exhausted the effort ladder without a result")
+
+
 async def summarize_reasoning(
     inference_api: Inference,
     model: str,
@@ -874,23 +926,7 @@ async def summarize_reasoning(
     """Make a second inference call to summarize reasoning content."""
     prompt_text = build_summary_prompt(reasoning_text, summary_mode)
 
-    summary_params = OpenAIChatCompletionRequestWithExtraBody(
-        model=model,
-        messages=[
-            OpenAISystemMessageParam(
-                content="You are a helpful assistant that summarizes reasoning traces.",
-            ),
-            OpenAIUserMessageParam(content=prompt_text),
-        ],
-        stream=False,
-        temperature=0.3,
-    )
-
-    try:
-        summary_result = await inference_api.openai_chat_completion(summary_params)
-    except Exception:
-        logger.exception("Failed to generate reasoning summary")
-        raise
+    summary_result = await _invoke_summary_call(inference_api, model, prompt_text)
 
     if isinstance(summary_result, AsyncIterator):
         raise RuntimeError("Expected non-streaming response from summary call")

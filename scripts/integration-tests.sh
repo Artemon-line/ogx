@@ -21,6 +21,7 @@ TEST_PATTERN=""
 INFERENCE_MODE="replay"
 TEXT_MODEL=""
 VISION_MODEL=""
+NON_VISION_MODEL=""
 RERANK_MODEL=""
 EXTRA_PARAMS=""
 COLLECT_ONLY=false
@@ -36,9 +37,10 @@ Usage: $0 [OPTIONS]
 Options:
     --stack-config STRING    Stack configuration to use (required)
     --suite STRING           Test suite to run (default: 'base')
-    --setup STRING           Test setup (models, env) to use (e.g., 'ollama', 'ollama-vision', 'gpt', 'vllm')
+    --setup STRING           Test setup (models, env) to use (e.g., 'ollama', 'gpt', 'vllm')
     --text-model STRING      Override text model (e.g. 'ollama/qwen3.5:0.8b', 'openai/gpt-4o')
     --vision-model STRING    Override vision model (e.g. 'ollama/qwen3-vl:2b')
+    --non-vision-model STRING    Override non-vision (text-only) model (e.g. 'ollama/phi:latest')
     --rerank-model STRING    Override rerank model (e.g. 'vllm/Qwen/Qwen3-Reranker-0.6B')
     --inference-mode STRING  Inference mode: replay, record-if-missing or record (default: replay)
     --subdirs STRING         Comma-separated list of test subdirectories to run (overrides suite)
@@ -68,9 +70,6 @@ Examples:
 
     # Multiple test directories with vllm
     $0 --stack-config server:ci-tests --subdirs 'inference,agents' --setup vllm
-
-    # Vision tests with ollama
-    $0 --stack-config server:ci-tests --suite vision  # default setup for this suite is ollama-vision
 
     # Record mode for updating test recordings
     $0 --stack-config server:ci-tests --suite base --inference-mode record
@@ -103,6 +102,10 @@ while [[ $# -gt 0 ]]; do
         ;;
     --vision-model)
         VISION_MODEL="$2"
+        shift 2
+        ;;
+    --non-vision-model)
+        NON_VISION_MODEL="$2"
         shift 2
         ;;
     --rerank-model)
@@ -213,6 +216,9 @@ fi
 if [[ -n "$VISION_MODEL" ]]; then
     EXTRA_PARAMS="$EXTRA_PARAMS --vision-model=$VISION_MODEL"
 fi
+if [[ -n "$NON_VISION_MODEL" ]]; then
+    EXTRA_PARAMS="$EXTRA_PARAMS --non-vision-model=$NON_VISION_MODEL"
+fi
 if [[ -n "$RERANK_MODEL" ]]; then
     EXTRA_PARAMS="$EXTRA_PARAMS --rerank-model=$RERANK_MODEL"
 fi
@@ -317,7 +323,14 @@ fi
 # remote::llama-cpp-server probe at the mock backend, whose model ids let it
 # auto-detect the embedding model. Tests then connect via an http:// stack
 # config, so this script owns the server's lifetime.
-if [[ "$TEST_SETUP" == mock* && "$COLLECT_ONLY" == false ]]; then
+#
+# Exception: when the job supplies its own `server:` stack config, the
+# generic server block below starts that stack and the test clients point at
+# it. Starting `ogx go` in addition would leave an idle second stack sharing
+# the same SQLITE_STORE_DIR, and its job workers lease the shared jobs table,
+# failing file-processing jobs whose files live in the other stack's storage
+# directory ("File path does not resolve to a valid storage location").
+if [[ "$TEST_SETUP" == mock* && "$COLLECT_ONLY" == false && "$STACK_CONFIG" != *"server:"* ]]; then
     OGX_GO_PORT="${OGX_GO_PORT:-8321}"
     # --insecure --no-auth: plain http without auth, so the test clients need
     # no certificate or key handling (the secure-by-default modes are covered
@@ -643,7 +656,7 @@ if [[ "$STACK_CONFIG" == *"server:"* && "$COLLECT_ONLY" == false ]]; then
 
     # remove "server:" from STACK_CONFIG
     stack_config=$(echo "$STACK_CONFIG" | sed 's/^server://')
-    nohup ogx stack run $stack_config --insecure >server-main.log 2>&1 &
+    nohup ogx run $stack_config --insecure >server-main.log 2>&1 &
 
     echo "Waiting for OGX Server to start on port $OGX_PORT..."
     for i in {1..60}; do
